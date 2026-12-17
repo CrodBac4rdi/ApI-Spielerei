@@ -36,7 +36,7 @@ print("---Denken---")
 
 for chunk in completion:
   if not chunk.choices:
-    usage = chunk.usage
+    usage = chunk.usage.total_tokens
     continue
   reasoning = getattr(chunk.choices[0].delta, "reasoning_content", None)
   if reasoning:
