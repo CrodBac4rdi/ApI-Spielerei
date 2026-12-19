@@ -1,5 +1,6 @@
 import os
 import time
+import json
 from dotenv import load_dotenv
 from openai import OpenAI
 from logger import CallLogger
@@ -67,3 +68,33 @@ class LLM:
         if usage:
             print(f"\n[Tokens: rein {usage.prompt_tokens} | raus {usage.completion_tokens}"
                   f" | davon Denken {usage.completion_tokens_details.reasoning_tokens}]")
+
+    def chat_mit_tools(self, nachrichten, tools, funktionen):
+        while True:
+            antwort = self.client.chat.completions.create(
+            model=self.model,
+            messages=nachrichten,
+            tools=tools,
+            extra_body={"chat_template_kwargs": {"enable_thinking": self.denken}},
+            )
+            msg = antwort.choices[0].message
+
+            if not msg.tool_calls:
+                return msg.content
+
+            nachrichten.append({
+                "role": "assistant",
+                "content": msg.content or "",
+                "tool_calls": [call.model_dump() for call in msg.tool_calls],
+            })
+
+            for call in msg.tool_calls:
+                name = call.function.name
+                args = json.loads(call.function.arguments)
+                print(f"[Tool] {name}({args})")
+                ergebnis = funktionen[name](**args)
+                nachrichten.append({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": str(ergebnis),
+                })
