@@ -4,6 +4,7 @@ import json
 from dotenv import load_dotenv
 from openai import OpenAI
 from logger import CallLogger
+import config
  
 load_dotenv()
  
@@ -13,32 +14,11 @@ class LLM:
         self.model = model
         self.denken = denken
         self.client = OpenAI(
-            base_url="https://integrate.api.nvidia.com/v1",
+            base_url=config.BASE_URL,
             api_key=os.environ["NVIDIA_API_KEY"],
-            timeout=120,
+            timeout=config.TIMEOUT_S,
         )
-        self.logger = CallLogger()
- 
-    def chat(self, nachrichten):
-        start = time.time()
-        completion = self.client.chat.completions.create(
-            model=self.model,
-            messages=nachrichten,
-            extra_body={"chat_template_kwargs": {"enable_thinking": self.denken}},
-            stream=True,
-            stream_options={"include_usage": True},
-        )
-        antwort, reasoning, usage, _ = self._stream_ausgeben(completion)
-        self._tokens_ausgeben(usage)
-        self.logger.log({
-            "model": self.model,
-            "input": nachrichten[-1]["content"],
-            "reasoning": reasoning,
-            "output": antwort,
-            "dauer_s": round(time.time() - start, 2),
-            "tokens": usage.model_dump() if usage else None,
-        })
-        return antwort
+        self.logger = CallLogger(config.LOG_PFAD)
  
     def chat_mit_tools(self, nachrichten, tools, funktionen):
         while True:
@@ -48,21 +28,13 @@ class LLM:
                 model=self.model,
                 messages=nachrichten,
                 tools=tools,
-                extra_body={"chat_template_kwargs": {"enable_thinking": self.denken}},
+                extra_body=self._extra_body(),
                 stream=True,
                 stream_options={"include_usage": True},
             )
             antwort, reasoning, usage, tool_calls = self._stream_ausgeben(completion)
             self._tokens_ausgeben(usage)
-            self.logger.log({
-                "model": self.model,
-                "input": nachrichten[-1]["content"],
-                "reasoning": reasoning,
-                "output": antwort,
-                "tool_calls": tool_calls,
-                "dauer_s": round(time.time() - start, 2),
-                "tokens": usage.model_dump() if usage else None,
-            })
+            self._loggen(nachrichten[-1]["content"], reasoning, antwort, usage, start, tool_calls)
  
             if not tool_calls:
                 return antwort
@@ -90,13 +62,37 @@ class LLM:
                     "content": str(ergebnis),
                 })
  
-    def frage(self, text):
+    def frage(self, text, system=None):
+        nachrichten = []
+        if system:
+            nachrichten.append({"role": "system", "content": system})
+        nachrichten.append({"role": "user", "content": text})
+ 
+        start = time.time()
         antwort = self.client.chat.completions.create(
             model=self.model,
-            messages=[{"role": "user", "content": text}],
-            extra_body={"chat_template_kwargs": {"enable_thinking": self.denken}},
+            messages=nachrichten,
+            extra_body=self._extra_body(),
         )
-        return antwort.choices[0].message.content
+        msg = antwort.choices[0].message
+        self._loggen(text, getattr(msg, "reasoning_content", None), msg.content, antwort.usage, start)
+        return msg.content
+ 
+    # ---------- interne Hilfsmethoden ----------
+ 
+    def _extra_body(self):
+        return {"chat_template_kwargs": {"enable_thinking": self.denken}}
+ 
+    def _loggen(self, eingabe, reasoning, antwort, usage, start, tool_calls=None):
+        self.logger.log({
+            "model": self.model,
+            "input": eingabe,
+            "reasoning": reasoning,
+            "output": antwort,
+            "tool_calls": tool_calls,
+            "dauer_s": round(time.time() - start, 2),
+            "tokens": usage.model_dump() if usage else None,
+        })
  
     def _stream_ausgeben(self, completion):
         antwort = ""
@@ -139,6 +135,8 @@ class LLM:
  
     def _tokens_ausgeben(self, usage):
         if usage:
+            details = usage.completion_tokens_details
+            denken = details.reasoning_tokens if details else 0
             print(f"\n[Tokens: rein {usage.prompt_tokens} | raus {usage.completion_tokens}"
-                  f" | davon Denken {usage.completion_tokens_details.reasoning_tokens}]")
+                  f" | davon Denken {denken}]")
  
